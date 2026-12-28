@@ -20,6 +20,9 @@ from PyQt6.QtWidgets import (
 
 from . import __version__, core, importer, updates
 
+GUIDE = Path("/usr/share/tuxvm/Tux-VM-User-Guide.pdf")
+GUIDE_ONLINE = "https://sclarady.github.io/tuxvm/Tux-VM-User-Guide.pdf"
+WEBSITE = "https://sclarady.github.io/tuxvm/"
 GUEST_TOOLS = ("https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/"
                "stable-virtio/virtio-win.iso")
 DOWNLOADS = [("Windows 11", "https://www.microsoft.com/software-download/windows11"),
@@ -140,7 +143,7 @@ def show_file(path):
 
 
 def location_row(text, button, action):
-    label = QLabel(text)
+    label = QLabel(text.replace("/", "/\u200b"))         # long paths may wrap at a slash
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -738,6 +741,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Quit", "Ctrl+Q", self.close)
         menu = self.menuBar().addMenu("&Help")
+        menu.addAction("User guide (PDF)", "F1", self.open_guide)
         menu.addAction("Getting started", self.show_help)
         menu.addSeparator()
         menu.addAction("Check for a new version", lambda: self.look_for_update(True))
@@ -1360,12 +1364,35 @@ class MainWindow(QMainWindow):
             "selection</b> in the machine's window.</p>"
             "<p>Windows needs its own license from Microsoft.</p>"))
 
+    def open_guide(self):
+        """The user guide installed with the app, or the online copy if it's missing."""
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(GUIDE)) if GUIDE.exists()
+                                 else QUrl(GUIDE_ONLINE))
+
     def show_about(self):
-        QMessageBox.about(self, "About Tux VM", (
+        box = QMessageBox(self)
+        box.setWindowTitle("About Tux VM")
+        box.setIconPixmap(app_icon().pixmap(64, 64))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        box.setText(
             f"<h3>Tux VM {__version__}</h3><p>Simple virtual machines for Linux.</p>"
             "<p>Developed by Shawn M. Clarady</p>"
+            f'<p><a href="guide">User guide (PDF)</a><br><a href="{WEBSITE}">Website</a> · '
+            '<a href="https://ko-fi.com/sclarady">Buy me a coffee</a><br>'
+            "Contact: tuxsync@outlook.com</p>"
             "<p>Built on KVM, QEMU, SPICE and EDK II.<br>Free software under the GNU GPL, "
-            "version 3 or later.</p>"))
+            "version 3 or later.</p>")
+        label = box.findChild(QLabel, "qt_msgbox_label")
+        if label:
+            label.setOpenExternalLinks(False)
+            label.linkActivated.connect(lambda link: self.open_guide() if link == "guide"
+                                        else QDesktopServices.openUrl(QUrl(link)))
+        guide = box.addButton("User guide", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is guide:
+            self.open_guide()
 
     def closeEvent(self, event):
         running = [m.name for m in self.machines.values()
