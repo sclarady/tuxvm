@@ -10,6 +10,9 @@ packaging/build-guest-tools.sh "$version" "$root/usr/lib/tuxvm/tuxvm/guest-tools
 install -m644 tuxvm/tuxvm.svg "$root/usr/share/icons/hicolor/scalable/apps/tuxvm.svg"
 install -m644 packaging/tuxvm.desktop "$root/usr/share/applications/"
 install -m644 README.md "$root/usr/share/doc/tuxvm/"
+install -d "$root/usr/share/tuxvm"
+python3 packaging/build-guide.py "$version" "$root/usr/share/tuxvm/Tux-VM-User-Guide.pdf"
+cp "$root/usr/share/tuxvm/Tux-VM-User-Guide.pdf" docs/Tux-VM-User-Guide.pdf
 install -m644 packaging/copyright "$root/usr/share/doc/tuxvm/copyright"
 cat > "$root/usr/bin/tuxvm" <<'X'
 #!/bin/sh

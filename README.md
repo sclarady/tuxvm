@@ -8,11 +8,11 @@ Run Windows and Linux in a window on your Linux PC. Pick an install disc, click 
 
 ## Install
 
-1. Download [tuxvm_0.7.0_amd64.deb](docs/downloads/tuxvm_0.7.0_amd64.deb).
+1. Download [tuxvm_0.7.1_amd64.deb](docs/downloads/tuxvm_0.7.1_amd64.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./tuxvm_0.7.0_amd64.deb
+   sudo apt install ./tuxvm_0.7.1_amd64.deb
    ```
 
 It needs a 64-bit Intel or AMD PC with Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Virtualization must be turned on in the BIOS/UEFI settings.
@@ -22,6 +22,8 @@ It needs a 64-bit Intel or AMD PC with Ubuntu or Kubuntu 24.04 or newer, or Linu
 1. Click **New machine** and choose an ISO file. **Download one** opens the official Windows and Linux pages.
 2. Click **Start** and install the system as you would on a real PC.
 3. Choose **More → Install guest tools** to add copy and paste.
+
+The [User Guide (PDF)](docs/Tux-VM-User-Guide.pdf) explains everything step by step. It is also under **Help → User guide** in the app.
 
 ## Good to know
 
@@ -40,11 +42,11 @@ It needs a 64-bit Intel or AMD PC with Ubuntu or Kubuntu 24.04 or newer, or Linu
 
 ## Build from source
 
-Run `packaging/build-deb.sh` to make the .deb in `dist/` (needs `xorriso`). Run the tests with `python3 -m unittest discover tests` (needs `qemu-utils` and `ovmf`).
+Run `packaging/build-deb.sh` to make the .deb in `dist/` (needs `xorriso` and `python3-reportlab`). Run the tests with `python3 -m unittest discover tests` (needs `qemu-utils` and `ovmf`).
 
 ### Releasing a new version
 
-Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.0` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.1` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 
