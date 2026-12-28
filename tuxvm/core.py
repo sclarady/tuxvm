@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tux VM engine: stores machines and drives QEMU. Contains no GUI code."""
+import io
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import signal
 import socket
 import struct
 import subprocess
+import tarfile
 import time
 import urllib.parse
 import uuid
@@ -235,7 +237,7 @@ def linux_guest(cfg):
 class Machine:
     DEFAULTS = {"name": "", "os": "linux", "memory_mb": 4096, "cpus": 2, "disk": "",
                 "cdrom": "", "boot_disc": False, "network": True, "shared_folder": "",
-                "video_mb": 0, "graphics_card": False, "graphics_on": False, "tools_seen": False, "hide_tools_tip": False, "snapshots": []}
+                "bios": False, "compat_disk": False, "video_mb": 0, "graphics_card": False, "graphics_on": False, "tools_seen": False, "hide_tools_tip": False, "snapshots": []}
 
     def __init__(self, folder):
         self.dir = Path(folder)
@@ -252,7 +254,7 @@ class Machine:
     uuid = property(lambda self: str(uuid.uuid5(uuid.NAMESPACE_OID, "tuxvm-" + self.id)))
     name = property(lambda self: self.cfg["name"])
     disk = property(lambda self: Path(self.cfg["disk"]))
-    uefi = property(lambda self: self.cfg["os"] != "other")
+    uefi = property(lambda self: self.cfg["os"] != "other" and not self.cfg["bios"])
     windows = property(lambda self: self.cfg["os"] in ("win10", "win11"))
 
     @classmethod
@@ -359,7 +361,7 @@ class Machine:
         win11, windows, linux = c["os"] == "win11", self.windows, c["os"] == "linux"
         slow = slow_mode()
         # dump-guest-core=off keeps the machine's memory out of crash reports.
-        machine = "q35,vmport=off,dump-guest-core=off" + (",smm=on" if win11 else "")
+        machine = "q35,vmport=off,dump-guest-core=off" + (",smm=on" if win11 and self.uefi else "")
         cpu = "max" if slow else "host"
         if windows and not slow:
             cpu += (",hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,"
@@ -379,9 +381,10 @@ class Machine:
             cmd += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
                     "-drive", "if=pflash,unit=1,format=raw,file="
                     + comma(self.dir / "firmware.fd")]
+        if win11 and self.uefi:
+            cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
         if win11:
-            cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on",
-                    "-chardev", f"socket,id=tpmsock,path={comma(self.tpm_sock)}",
+            cmd += ["-chardev", f"socket,id=tpmsock,path={comma(self.tpm_sock)}",
                     "-tpmdev", "emulator,id=tpm0,chardev=tpmsock",
                     "-device", "tpm-crb,tpmdev=tpm0"]
 
@@ -391,7 +394,7 @@ class Machine:
         cmd += ["-blockdev", json.dumps({
                     "driver": "qcow2", "node-name": "disk0", "discard": "unmap",
                     "file": {"driver": "file", "filename": str(self.disk)}})]
-        if linux:
+        if linux and not c["compat_disk"]:             # imported machines keep SATA
             cmd += ["-device", f"virtio-blk-pci,drive=disk0,bootindex={disk_order}"]
         else:
             cmd += ["-device", f"ide-hd,drive=disk0,bus=ide.0,rotation_rate=1,"
@@ -696,9 +699,120 @@ class Machine:
         self.cfg["snapshots"] = [s for s in self.cfg["snapshots"] if s["tag"] != tag]
         self.save()
 
+    def duplicate(self, name, progress=None, cancelled=None):
+        """A separate copy of this machine, snapshots included."""
+        self._need_off()
+        folder = new_machine_folder()
+        try:
+            disk = folder / "disk.qcow2"
+            copy_file(self.disk, disk, progress, cancelled)
+            for extra in ("firmware.fd",):
+                if (self.dir / extra).exists():
+                    shutil.copy2(self.dir / extra, folder / extra)
+            for extra in ("tpm", "snapshots"):
+                if (self.dir / extra).exists():
+                    shutil.copytree(self.dir / extra, folder / extra)
+            cfg = dict(self.cfg, name=free_name(name), disk=str(disk), graphics_on=False,
+                       boot_disc=False)
+            (folder / "machine.json").write_text(json.dumps(cfg, indent=2))
+            return Machine(folder)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    def save_to_file(self, target, progress=None, cancelled=None):
+        """Pack the whole machine, snapshots included, into one .tuxvm file."""
+        self._need_off()
+        target = Path(target)
+        part = target.with_name(target.name + ".part")
+        cfg = dict(self.cfg, disk="disk.qcow2", graphics_on=False)
+        files = [(self.disk, "disk.qcow2")]
+        for extra in ("firmware.fd", "tpm", "snapshots"):
+            here = self.dir / extra
+            if here.is_dir():
+                files += [(f, str(f.relative_to(self.dir))) for f in sorted(here.rglob("*"))
+                          if f.is_file()]
+            elif here.exists():
+                files.append((here, extra))
+        total = sum(f.stat().st_size for f, _ in files) or 1
+        sent = [0]
+
+        class Counting:                                 # reports progress as tar reads
+            def __init__(self, f):
+                self.f = f
+
+            def read(self, n=-1):
+                if cancelled and cancelled():
+                    raise Cancelled()
+                piece = self.f.read(n)
+                sent[0] += len(piece)
+                if progress:
+                    progress(sent[0] / total)
+                return piece
+        try:
+            with tarfile.open(part, "w") as tar:
+                data = json.dumps({"tuxvm_backup": 1, "machine": cfg}, indent=2).encode()
+                info = tarfile.TarInfo("tuxvm-backup.json")
+                info.size, info.mtime = len(data), int(time.time())
+                tar.addfile(info, io.BytesIO(data))
+                for extra in ("tpm", "snapshots"):          # keep empty folders too
+                    here = self.dir / extra
+                    for d in ([here] + sorted(here.rglob("*"))) if here.is_dir() else []:
+                        if d.is_dir():
+                            info = tar.gettarinfo(str(d), arcname=str(d.relative_to(self.dir)))
+                            info.uname = info.gname = ""
+                            tar.addfile(info)
+                for path, name in files:
+                    info = tar.gettarinfo(str(path), arcname=name)
+                    info.uname = info.gname = ""
+                    with open(path, "rb") as f:
+                        tar.addfile(info, Counting(f))
+            os.replace(part, target)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
     def grow_disk(self, size_gb):
         self._need_off()
         run_tool(["qemu-img", "resize", "-q", str(self.disk), f"{size_gb}G"])
+
+
+def new_machine_folder():
+    mid = uuid.uuid4().hex[:8]
+    folder = data_dir() / "machines" / mid
+    folder.mkdir(parents=True, mode=0o700)
+    return folder
+
+
+def free_name(name):
+    """name, or name (2), (3)… if a machine is already called that."""
+    taken = {m.name.lower() for m in all_machines()}
+    candidate, n = name, 2
+    while candidate.lower() in taken:
+        candidate, n = f"{name} ({n})", n + 1
+    return candidate
+
+
+def copy_file(src, dst, progress=None, cancelled=None, done=0, total=None):
+    """Copy a file in pieces so a long copy can show progress and be stopped.
+    Returns the bytes copied so far, counting from done."""
+    total = total or os.path.getsize(src)
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while True:
+            if cancelled and cancelled():
+                raise Cancelled()
+            piece = fin.read(16 * 1024 * 1024)
+            if not piece:
+                break
+            fout.write(piece)
+            done += len(piece)
+            if progress:
+                progress(done / total)
+    return done
+
+
+class Cancelled(Exception):
+    """The user stopped a long job."""
 
 
 def all_machines():

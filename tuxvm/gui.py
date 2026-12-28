@@ -15,10 +15,10 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter,
+    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter,
     QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, core, updates
+from . import __version__, core, importer, updates
 
 GUEST_TOOLS = ("https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/"
                "stable-virtio/virtio-win.iso")
@@ -70,6 +70,40 @@ def background(fn, done=None, failed=None):
     job.signals.done.connect(finish(done))
     job.signals.failed.connect(finish(failed))
     QThreadPool.globalInstance().start(job)
+
+
+class _ProgressSignals(QObject):
+    progress = pyqtSignal(float)
+
+
+def run_long(parent, title, label, fn, done):
+    """Run fn(progress, cancelled) with a progress bar and a Cancel button."""
+    bar = QProgressDialog(label, "Cancel", 0, 1000, parent)
+    bar.setWindowTitle(title)
+    bar.setWindowModality(Qt.WindowModality.WindowModal)
+    bar.setMinimumDuration(0)
+    bar.setAutoClose(False)
+    bar.setAutoReset(False)
+    bar.setValue(0)
+    signals = _ProgressSignals(bar)
+    signals.progress.connect(lambda f: bar.setValue(int(max(0.0, min(f, 1.0)) * 1000)))
+    stop = [False]
+    bar.canceled.connect(lambda: (stop.__setitem__(0, True),
+                                  bar.setLabelText("Stopping…")))
+    bar.show()
+
+    def work():
+        return fn(signals.progress.emit, lambda: stop[0])
+
+    def finished(result):
+        bar.close()
+        done(result)
+
+    def failed(e):
+        bar.close()
+        if not isinstance(e, core.Cancelled):
+            QMessageBox.warning(parent, title, str(e) or type(e).__name__)
+    background(work, finished, failed)
 
 
 def app_icon():
@@ -545,6 +579,79 @@ class SnapshotsDialog(QDialog):
 
 # ---------------------------------------------------------------- main window
 
+class ImportDialog(QDialog):
+    KINDS = {"VirtualBox": "a VirtualBox machine", "VMware": "a VMware machine",
+             "appliance": "an appliance", "disk": "a disk file", "backup": "a Tux VM backup"}
+
+    def __init__(self, parent, found):
+        super().__init__(parent)
+        self.found = found
+        self.setWindowTitle("Import a machine")
+        self.setMinimumWidth(560)
+        outer = QVBoxLayout(self)
+        source = QLabel(f"From {self.KINDS[found['kind']]}:\n{found['source']}")
+        source.setTextFormat(Qt.TextFormat.PlainText)
+        source.setWordWrap(True)
+        outer.addWidget(source)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.name = QLineEdit(core.free_name(found["name"]))
+        form.addRow("Name", self.name)
+        self.os = QComboBox()
+        for key, text in core.OS_TYPES.items():
+            self.os.addItem(text, key)
+        self.os.setCurrentIndex(self.os.findData(found["os"]))
+        self.os.setEnabled(found["kind"] != "backup")
+        form.addRow("System", self.os)
+        memory, cpus, _ = core.recommended(found["os"])
+        if found.get("memory_mb"):                     # keep theirs unless it's too much
+            memory = min(found["memory_mb"], max(memory, core.host_memory_mb() // 2))
+            memory = max(512, memory // 512 * 512)
+        if found.get("cpus"):
+            cpus = min(found["cpus"], os.cpu_count() or 1)
+        self.hardware = HardwareForm(form, memory, cpus)
+        if found.get("memory_mb") and memory < found["memory_mb"]:
+            form.addRow("", hint(f"It had {found['memory_mb'] / 1024:.1f} GB before. That's "
+                                 "most of this PC's memory, so a smaller amount is suggested. "
+                                 "You can change it later in Settings."))
+        outer.addLayout(form)
+        notes = list(found["notes"])
+        if found.get("firmware") == "bios":
+            notes.insert(0, "It uses the older BIOS start-up method, and Tux VM will start "
+                            "it the same way.")
+        if found["kind"] != "backup":
+            notes.insert(0, "The original files are copied, never changed. Delete them "
+                            "yourself once you're happy with the imported machine.")
+        if found.get("size"):
+            need = importer.space_needed(found) / core.GB
+            notes.append(f"Needs about {need:.0f} GB of free space." if need >= 1 else
+                         "Needs less than 1 GB of free space.")
+        for note in notes:
+            outer.addWidget(hint("• " + note))
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        self.problem.setText("⚠ " + found["problem"])
+        self.problem.setVisible(bool(found["problem"]))
+        outer.addWidget(self.problem)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        go = buttons.addButton("Import", QDialogButtonBox.ButtonRole.AcceptRole)
+        go.setDefault(True)
+        go.setEnabled(not found["problem"])
+        buttons.accepted.connect(self.check)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+    def check(self):
+        if not self.name.text().strip():
+            QMessageBox.warning(self, "Tux VM", "Give the machine a name.")
+            return
+        self.accept()
+
+    def choices(self):
+        return (self.name.text().strip(), self.os.currentData(), self.hardware.memory_mb(),
+                self.hardware.cpus.value())
+
+
 class Screen(QLabel):
     """Live preview of the machine's screen. Click to open it."""
     clicked = pyqtSignal()
@@ -627,6 +734,7 @@ class MainWindow(QMainWindow):
 
         menu = self.menuBar().addMenu("&Machine")
         menu.addAction("New…", "Ctrl+N", self.new_machine)
+        menu.addAction("Import…", "Ctrl+I", self.import_machine)
         menu.addSeparator()
         menu.addAction("Quit", "Ctrl+Q", self.close)
         menu = self.menuBar().addMenu("&Help")
@@ -728,9 +836,12 @@ class MainWindow(QMainWindow):
         box.addSpacing(10)
         button = QPushButton("Create your first machine")
         button.clicked.connect(self.new_machine)
+        bring = QPushButton("Import from VirtualBox or VMware")
+        bring.clicked.connect(self.import_machine)
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(button)
+        row.addWidget(bring)
         row.addStretch()
         box.addLayout(row)
         box.addStretch()
@@ -796,6 +907,8 @@ class MainWindow(QMainWindow):
         self.act_eject = menu.addAction("Remove the disc", lambda: self.change_disc(""))
         self.act_tools = menu.addAction("Install guest tools…", self.guest_tools)
         self.act_shared = menu.addAction("Open shared folder", self.open_shared)
+        self.act_copy = menu.addAction("Make a copy…", self.copy_machine)
+        self.act_save = menu.addAction("Save to a file…", self.save_machine)
         menu.addAction("Open machine's folder", lambda: open_folder(self.current().dir))
         menu.addAction("Show disk file", lambda: show_file(self.current().disk))
         menu.addSeparator()
@@ -934,7 +1047,8 @@ class MainWindow(QMainWindow):
                                                   else "media-playback-start"))
         self.start_button.setEnabled(not busy)
         self.stop_button.setEnabled(state == "running" and not busy)
-        for w in (self.settings_button, self.snap_button, self.act_delete):
+        for w in (self.settings_button, self.snap_button, self.act_delete, self.act_copy,
+                  self.act_save):
             w.setEnabled(not on and not busy)
         tip = "Shut the machine down first" if on else ""
         self.settings_button.setToolTip(tip)
@@ -1108,6 +1222,71 @@ class MainWindow(QMainWindow):
         if folder == str(core.default_share()):
             core.default_share().mkdir(exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def import_machine(self):
+        start = Path.home() / "VirtualBox VMs"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a machine to import", str(start if start.exists() else Path.home()),
+            importer.PICK_FILTER)
+        if not path:
+            return
+        try:
+            found = importer.inspect(path)
+        except core.VMError as e:
+            self.error(e)
+            return
+        dialog = ImportDialog(self, found)
+        if not dialog.exec():
+            return
+        name, os_type, memory, cpus = dialog.choices()
+
+        def done(vm):
+            self.reload(vm.id)
+            if found["kind"] == "backup":
+                text = f"{vm.name} is back, just as it was saved."
+            else:
+                text = (f"{vm.name} is imported. Click Start to try it.\n\nThe original is "
+                        "untouched. Once this copy works, you can delete the original "
+                        "yourself to get the space back.")
+            QMessageBox.information(self, "Import finished", text)
+        run_long(self, "Import a machine", f"Importing {name}… This can take a few minutes.",
+                 lambda progress, cancelled: importer.run_import(
+                     found, name, os_type, memory, cpus, progress, cancelled), done)
+
+    def copy_machine(self):
+        vm = self.current()
+        name, ok = QInputDialog.getText(self, "Make a copy", "Name for the copy:",
+                                        text=core.free_name(f"{vm.name} copy"))
+        if not ok or not name.strip():
+            return
+        if vm.disk_used() > shutil.disk_usage(core.data_dir()).free:
+            self.error(f"There isn't enough free space. The copy needs about "
+                       f"{vm.disk_used() / core.GB:.0f} GB.")
+            return
+        run_long(self, "Make a copy", f"Copying {vm.name}…",
+                 lambda progress, cancelled: vm.duplicate(name.strip(), progress, cancelled),
+                 lambda copy: self.reload(copy.id))
+
+    def save_machine(self):
+        vm = self.current()
+        safe = core.readable(vm.name)
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Save {vm.name} to a file", str(Path.home() / f"{safe}.tuxvm"),
+            "Tux VM backups (*.tuxvm)")
+        if not path:
+            return
+        if not path.endswith(".tuxvm"):
+            path += ".tuxvm"
+        if vm.disk_used() > shutil.disk_usage(Path(path).parent).free:
+            self.error(f"There isn't enough free space there. The file needs about "
+                       f"{vm.disk_used() / core.GB:.0f} GB.")
+            return
+        run_long(self, "Save to a file", f"Saving {vm.name}… This can take a few minutes.",
+                 lambda progress, cancelled: vm.save_to_file(path, progress, cancelled),
+                 lambda _: QMessageBox.information(
+                     self, "Saved", f"{vm.name} is saved in:\n{path}\n\nTo bring it back, "
+                     "on this PC or another, choose Machine → Import and pick this file. The "
+                     "file holds everything in the machine, so keep it somewhere safe."))
 
     def new_machine(self):
         dialog = NewMachineDialog(self)
