@@ -175,8 +175,8 @@ def build(version, out):
     story.append(Paragraph(f"sudo apt install ./tuxvm_{version}_amd64.deb", code))
     story.append(Paragraph("Update Tux VM", h2))
     P("About once a day, Tux VM asks GitHub whether there's a newer version. When there is, "
-      "a bar appears at the top of the window. Click <b>Get it</b>, download the new .deb and "
-      "install it over the old one. Your machines are kept. The check adds nothing about you "
+      "a bar appears at the top of the window. Click <b>Update now</b>. Tux VM downloads "
+      "the new version, checks it, asks for your password and installs it, then offers to restart. Your machines are kept. The check adds nothing about you "
       "or your machines, and you can turn it off with <b>Help → Tell me about new "
       "versions</b>. <b>Help → Check for a new version</b> checks straight away.")
     story.append(Paragraph("Remove Tux VM", h2))

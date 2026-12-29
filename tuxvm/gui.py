@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter,
     QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, core, importer, updates
+from . import __version__, core, importer, update_now, updates
 
 GUIDE = Path("/usr/share/tuxvm/Tux-VM-User-Guide.pdf")
 GUIDE_ONLINE = "https://sclarady.github.io/tuxvm/Tux-VM-User-Guide.pdf"
@@ -772,8 +772,8 @@ class MainWindow(QMainWindow):
         self.update_text = QLabel()
         self.update_text.setTextFormat(Qt.TextFormat.PlainText)
         self.update_text.setWordWrap(True)
-        get = QPushButton("Download")
-        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(updates.PAGE)))
+        get = QPushButton(update_now.label())
+        get.clicked.connect(lambda: update_now.run(self, __version__))
         skip = QPushButton("Skip this version")
         skip.setFlat(True)
         skip.clicked.connect(self.skip_update)

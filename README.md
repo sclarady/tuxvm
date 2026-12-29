@@ -8,11 +8,11 @@ Run Windows and Linux in a window on your Linux PC. Pick an install disc, click 
 
 ## Install
 
-1. Download [tuxvm_0.7.1_amd64.deb](docs/downloads/tuxvm_0.7.1_amd64.deb).
+1. Download [tuxvm_0.7.2_amd64.deb](docs/downloads/tuxvm_0.7.2_amd64.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./tuxvm_0.7.1_amd64.deb
+   sudo apt install ./tuxvm_0.7.2_amd64.deb
    ```
 
 It needs a 64-bit Intel or AMD PC with Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Virtualization must be turned on in the BIOS/UEFI settings.
@@ -37,7 +37,7 @@ The [User Guide (PDF)](docs/Tux-VM-User-Guide.pdf) explains everything step by s
 - **Machine → Import** brings in VirtualBox (`.vbox`, `.vdi`) and VMware (`.vmx`, `.vmdk`) machines, appliances (`.ova`) and Tux VM backups. The original is copied, never changed. Delete VirtualBox snapshots first.
 - **More → Save to a file** packs a machine, snapshots included, into one `.tuxvm` file to keep or move to another PC. **More → Make a copy** makes a second machine.
 - Video memory and 3D acceleration are on the **Display** tab of Settings. Video memory sets the largest screen size, not speed.
-- Tux VM asks GitHub about once a day if there is a new version. The check is like opening a page in a browser and adds nothing about you or your machines. It never installs anything by itself. Turn it off with **Help → Tell me about new versions**.
+- Tux VM asks GitHub about once a day if there is a new version. The check is like opening a page in a browser and adds nothing about you or your machines. Click **Update now** and it downloads the new version, checks it, asks for your password and installs it. Nothing is installed until you click it. Turn it off with **Help → Tell me about new versions**.
 - Windows needs its own license from Microsoft.
 
 ## Build from source
@@ -46,7 +46,7 @@ Run `packaging/build-deb.sh` to make the .deb in `dist/` (needs `xorriso` and `p
 
 ### Releasing a new version
 
-Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.1` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.2` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 
