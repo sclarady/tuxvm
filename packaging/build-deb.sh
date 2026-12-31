@@ -28,12 +28,13 @@ Maintainer: Shawn M. Clarady <tuxsync@outlook.com>
 Section: otherosfs
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: python3 (>= 3.11), python3-pyqt6, qemu-system-x86 (>= 1:8.0), qemu-system-modules-spice, qemu-utils, ovmf, swtpm, virt-viewer
+Depends: python3 (>= 3.11), python3-pyqt6, qemu-system-x86 (>= 1:8.0), qemu-system-modules-spice, qemu-utils, ovmf, swtpm, virt-viewer, udisks2
 Recommends: pkexec, ca-certificates, qemu-system-modules-opengl, spice-client-glib-usb-acl-helper
 Description: simple virtual machines for Windows and Linux
  Create and run Windows and Linux virtual machines in a few clicks, using the
  virtualization built into Linux (KVM) and QEMU. Sets up UEFI, Secure Boot and
- a virtual TPM for Windows 11, with snapshots and USB devices.
+ a virtual TPM for Windows 11, with snapshots and USB devices. Can start a
+ machine from a USB stick.
 X
 mkdir -p dist
 dpkg-deb --root-owner-group -b "$root" "dist/tuxvm_${version}_amd64.deb"

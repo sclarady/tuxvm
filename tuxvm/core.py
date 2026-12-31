@@ -16,12 +16,14 @@ import uuid
 from pathlib import Path
 
 OVMF = Path("/usr/share/OVMF")
+FIRMWARE = ("firmware.fd", "firmware-open.fd")          # Secure Boot on, and off
 GB = 1024 ** 3
 
 OS_TYPES = {
     "win11": "Windows 11",
     "win10": "Windows 10",
     "linux": "Linux",
+    "libernt": "LiberNT",
     "other": "Other / older system",
 }
 
@@ -113,7 +115,7 @@ def video_family(cfg):
     """'windows', 'other', or None when the machine sizes its own video memory."""
     if cfg["os"] == "linux":
         return None
-    return "other" if cfg["os"] == "other" else "windows"
+    return "other" if cfg["os"] in ("other", "libernt") else "windows"
 
 
 def video_mb(cfg):
@@ -132,7 +134,8 @@ def recommended(os_type):
     host = host_memory_mb()
     cpus = os.cpu_count() or 2
     want, low, disk = {"win11": (8192, 4096, 80), "win10": (6144, 4096, 64),
-                       "linux": (4096, 2048, 40), "other": (2048, 1024, 32)}[os_type]
+                       "linux": (4096, 2048, 40), "libernt": (4096, 1024, 40),
+                       "other": (2048, 1024, 32)}[os_type]
     memory = max(low, min(want, host // 2)) // 512 * 512
     least = min(2, cpus) if os_type.startswith("win") else 1     # Windows 11 needs two
     return memory, max(least, min(4, cpus // 2)), disk
@@ -159,6 +162,8 @@ def inspect_iso(path):
     elif re.search(r"aarch64|arm64|_a64fre|a64fre", text):
         warning = ("This disc is for ARM computers and won't start here. Download the "
                    "64-bit (x64 / amd64) version instead.")
+    if "libernt" in text:
+        return {"os": "libernt", "label": label, "warning": warning}
     if re.search(r"cccoma|windows|win[ _-]?1[01]|^sss_x64|x64fre", text):
         kind = "win10" if re.search(r"win(dows)?[ _-]?10", text) else "win11"
     elif re.search(r"windows|win[ _-]?(7|8|xp)|freedos|reactos", text):
@@ -237,7 +242,7 @@ def linux_guest(cfg):
 class Machine:
     DEFAULTS = {"name": "", "os": "linux", "memory_mb": 4096, "cpus": 2, "disk": "",
                 "cdrom": "", "boot_disc": False, "network": True, "shared_folder": "",
-                "bios": False, "compat_disk": False, "video_mb": 0, "graphics_card": False, "graphics_on": False, "tools_seen": False, "hide_tools_tip": False, "snapshots": []}
+                "bios": False, "compat_disk": False, "video_mb": 0, "graphics_card": False, "graphics_on": False, "usb_on": "", "usb_first": False, "secure_boot": True, "tools_seen": False, "hide_tools_tip": False, "snapshots": []}
 
     def __init__(self, folder):
         self.dir = Path(folder)
@@ -256,6 +261,13 @@ class Machine:
     disk = property(lambda self: Path(self.cfg["disk"]))
     uefi = property(lambda self: self.cfg["os"] != "other" and not self.cfg["bios"])
     windows = property(lambda self: self.cfg["os"] in ("win10", "win11"))
+    # Linux machines get a faster kind of disk, which Windows setup has no driver for.
+    fast_disk = property(lambda self: self.cfg["os"] == "linux" and not self.cfg["compat_disk"])
+    secure_boot = property(lambda self: self.cfg["os"] == "win11" and self.cfg["secure_boot"])
+    # Each Secure Boot choice keeps its own firmware settings, so it can be switched back.
+    firmware = property(lambda self: self.dir / (
+        "firmware-open.fd" if self.cfg["os"] == "win11" and not self.secure_boot
+        else "firmware.fd"))
 
     @classmethod
     def create(cls, name, os_type, memory_mb, cpus, disk_gb, iso="", disk_folder=None,
@@ -346,19 +358,26 @@ class Machine:
 
     # ---- firmware
 
-    def _fresh_firmware(self):
-        ms = ".ms" if self.cfg["os"] == "win11" else ""
+    def _fresh_firmware(self, target=None):
+        ms = ".ms" if self.secure_boot else ""
         source = OVMF / f"OVMF_VARS_4M{ms}.fd"
         if not source.exists():
             raise VMError("The “ovmf” package is missing. Reinstall Tux VM to fix this.")
-        shutil.copyfile(source, self.dir / "firmware.fd")
+        shutil.copyfile(source, target or self.firmware)
 
     # ---- starting
 
-    def command(self, card=None):
-        """The QEMU command line. card is a render device to share, if any."""
+    def command(self, card=None, stick=None):
+        """The QEMU command line. card is a render device to share, if any.
+
+        stick is (open file descriptor, may be changed, use this machine's disk) for a USB
+        drive to start from. Without its disk, the machine gets spare firmware settings and
+        a spare security chip too, so nothing it does can reach the real ones.
+        """
+        spare = bool(stick) and not stick[2]
         c = self.cfg
         win11, windows, linux = c["os"] == "win11", self.windows, c["os"] == "linux"
+        libernt = c["os"] == "libernt"
         slow = slow_mode()
         # dump-guest-core=off keeps the machine's memory out of crash reports.
         machine = "q35,vmport=off,dump-guest-core=off" + (",smm=on" if win11 and self.uefi else "")
@@ -371,7 +390,7 @@ class Machine:
                "-machine", machine, "-accel", "tcg" if slow else "kvm", "-cpu", cpu,
                "-smp", f"{c['cpus']},sockets=1,cores={c['cpus']},threads=1",
                "-m", str(c["memory_mb"]),
-               "-rtc", "base=" + ("localtime" if windows or c["os"] == "other" else "utc")
+               "-rtc", "base=" + ("localtime" if not linux else "utc")
                + ",driftfix=slew",
                "-global", "ICH9-LPC.disable_s3=1",
                "-qmp", f"unix:{comma(self.qmp_sock)},server=on,wait=off",
@@ -380,7 +399,7 @@ class Machine:
             code = OVMF / f"OVMF_CODE_4M{'.ms' if win11 else ''}.fd"
             cmd += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
                     "-drive", "if=pflash,unit=1,format=raw,file="
-                    + comma(self.dir / "firmware.fd")]
+                    + comma(self.dir / "usb-firmware.fd" if spare else self.firmware)]
         if win11 and self.uefi:
             cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
         if win11:
@@ -390,29 +409,37 @@ class Machine:
 
         # Disk first, so a finished install starts by itself; an empty disk falls
         # through to the install disc.
-        disk_order, disc_order = (2, 1) if c["boot_disc"] else (1, 2)
-        cmd += ["-blockdev", json.dumps({
+        disk_order, disc_order = (2, 1) if c["boot_disc"] and not stick else (1, 2)
+        # The same goes for an empty disk and a stick, so an installer can restart the
+        # machine and carry on from its disk.
+        # BIOS only ever tries the first drive: there, prefer_disk() swaps them later.
+        stick_order = 2 if stick and not spare and self.uefi and self.looks_empty() else 0
+        if stick:
+            disc_order = 3
+        disk = ["-blockdev", json.dumps({
                     "driver": "qcow2", "node-name": "disk0", "discard": "unmap",
                     "file": {"driver": "file", "filename": str(self.disk)}})]
-        if linux and not c["compat_disk"]:             # imported machines keep SATA
-            cmd += ["-device", f"virtio-blk-pci,drive=disk0,bootindex={disk_order}"]
+        if self.fast_disk:                             # imported machines keep SATA
+            disk += ["-device", f"virtio-blk-pci,id=hd,drive=disk0,bootindex={disk_order}"]
         else:
-            cmd += ["-device", f"ide-hd,drive=disk0,bus=ide.0,rotation_rate=1,"
+            disk += ["-device", f"ide-hd,id=hd,drive=disk0,bus=ide.0,rotation_rate=1,"
                                f"bootindex={disk_order}"]
+        if not spare:
+            cmd += disk
         cd = "if=none,id=cd0,media=cdrom,readonly=on"
-        if c["cdrom"] and os.path.exists(c["cdrom"]):
+        if c["cdrom"] and os.path.exists(c["cdrom"]) and not stick:
             cd += ",format=raw,file=" + comma(c["cdrom"])
         cmd += ["-drive", cd, "-device", f"ide-cd,id=disc,drive=cd0,bus=ide.1,"
                                          f"bootindex={disc_order}"]
 
         if c["network"]:
-            nic = "virtio-net-pci" if linux else "e1000e" if windows else "e1000"
+            nic = "virtio-net-pci" if linux else "e1000e" if windows or libernt else "e1000"
             cmd += ["-netdev", "user,id=net0", "-device", f"{nic},netdev=net0"]
 
         mb = video_mb(c)
         if c["os"] == "linux":
             video = "virtio-vga"
-        elif c["os"] == "other":
+        elif c["os"] == "other" or libernt:
             video = f"VGA,vgamem_mb={mb}"
         else:
             video = (f"qxl-vga,vgamem_mb={min(mb // 2, 64) if mb < 256 else mb // 4},"
@@ -430,6 +457,16 @@ class Machine:
                 "-audiodev", "spice,id=snd", "-device", "ich9-intel-hda",
                 "-device", "hda-duplex,audiodev=snd",
                 "-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-tablet,bus=usb.0"]
+        if stick:
+            fd, write, _ = stick
+            locked = {"read-only": not write, "auto-read-only": False}
+            cmd += ["-add-fd", f"fd={fd},set=1",
+                    "-blockdev", json.dumps({
+                        "driver": "raw", "node-name": "stick0", **locked,
+                        "file": {"driver": "host_device", "filename": "/dev/fdset/1",
+                                 **locked}}),
+                    "-device", "usb-storage,id=stick,bus=usb.0,drive=stick0,removable=on,"
+                               f"bootindex={stick_order}"]
         for n in range(3):                              # USB devices passed by the viewer
             cmd += ["-chardev", f"spicevmc,id=usbredir{n},name=usbredir",
                     "-device", f"usb-redir,chardev=usbredir{n},bus=usb.0"]
@@ -444,16 +481,19 @@ class Machine:
                                f"desc={comma(label)},readonly=off"]
         return cmd
 
-    def start(self):
+    def start(self, usb_drive=None):
+        """usb_drive is (usb.Drive, may be changed, use this machine's disk) to start from
+        it this once."""
         if self.running():
             return
         problem = host_problem()
         if problem:
             raise VMError(problem[1])
-        if not self.disk.exists():
+        if not self.disk.exists() and not (usb_drive and not usb_drive[2]):
             raise VMError(f"This machine's disk is missing:\n{self.disk}\n\nIf it's on "
                           "another drive, connect that drive and try again.")
-        if self.cfg["cdrom"] and not os.path.exists(self.cfg["cdrom"]) and self.looks_empty():
+        if (self.cfg["cdrom"] and not os.path.exists(self.cfg["cdrom"])
+                and self.looks_empty() and not usb_drive):
             raise VMError("The install disc file was moved or deleted:\n"
                           f"{self.cfg['cdrom']}\n\nChoose it again in Settings.")
         if self.cfg["shared_folder"] == str(default_share()):
@@ -466,19 +506,43 @@ class Machine:
             raise VMError("Your home folder's path is too long for Tux VM to work.")
         for s in (self.qmp_sock, self.spice_sock, self.tpm_sock):
             s.unlink(missing_ok=True)
-        if self.uefi and not (self.dir / "firmware.fd").exists():
+        if self.uefi and not self.firmware.exists():
             self._fresh_firmware()
 
-        tpm = self._start_tpm() if self.cfg["os"] == "win11" else None
+        stick = None
+        if usb_drive:
+            from . import usb                           # it needs this file loaded first
+            drive, write, use_disk = usb_drive
+            if self.uefi and not use_disk:
+                self._fresh_firmware(self.dir / "usb-firmware.fd")
+            filling = use_disk and not self.uefi and self.looks_empty()
+            stick = (usb.open_drive(drive, write, [self.disk, self.dir,
+                                                   self.cfg["shared_folder"]]),
+                     write, use_disk)
+        try:
+            self._start(stick)
+        finally:
+            if stick:
+                os.close(stick[0])                      # the machine has its own copy
+        self.cfg["usb_on"], self.cfg["usb_first"] = "", False
+        if usb_drive:
+            self.cfg["usb_first"] = filling
+            self.cfg["usb_on"] = drive.label + ("" if write else " (protected from changes)") \
+                + ("" if use_disk else "\nThis machine's own disk: disconnected")
+        self.save()
+
+    def _start(self, stick):
+        spare = bool(stick) and not stick[2]
+        tpm = self._start_tpm(spare) if self.cfg["os"] == "win11" else None
         # If sharing the graphics card fails, start without it rather than not at all.
         self.graphics_problem, card = "", None
         if self.cfg["graphics_card"] and linux_guest(self.cfg):
             card, self.graphics_problem = graphics_card()
-        error = self._launch(card)
+        error = self._launch(card, stick)
         if error and card:
             shutil.copyfile(self.log, self.dir / "graphics.log")
             self.graphics_problem = "It couldn't be shared with this machine."
-            card, error = None, self._launch(None)
+            card, error = None, self._launch(None, stick)
         if error:
             if tpm:
                 tpm.kill()
@@ -492,14 +556,16 @@ class Machine:
         else:
             self._disc_once = False
 
-    def _launch(self, card):
+    def _launch(self, card, stick=None):
         """Start QEMU. Returns '' once it is running, or what went wrong."""
         for s in (self.qmp_sock, self.spice_sock):
             s.unlink(missing_ok=True)
         try:
             with open(self.log, "w") as log:
-                self.proc = subprocess.Popen(self.command(card), stdin=subprocess.DEVNULL,
-                                             stdout=log, stderr=log, start_new_session=True)
+                self.proc = subprocess.Popen(self.command(card, stick),
+                                             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                             start_new_session=True,
+                                             pass_fds=stick[:1] if stick else ())
         except FileNotFoundError:
             return "QEMU is missing. Reinstall Tux VM to fix this."
         deadline = time.time() + 20
@@ -515,8 +581,10 @@ class Machine:
         self.proc = None
         return explain(self.log.read_text(errors="replace"))
 
-    def _start_tpm(self):
-        state = self.dir / "tpm"
+    def _start_tpm(self, spare=False):
+        state = self.dir / ("usb-tpm" if spare else "tpm")
+        if spare:
+            shutil.rmtree(state, ignore_errors=True)
         state.mkdir(exist_ok=True, mode=0o700)
         try:
             with open(self.dir / "tpm.log", "w") as log:
@@ -537,9 +605,18 @@ class Machine:
         raise VMError("The security chip (TPM) for this machine didn't start.\n\n"
                       + (self.dir / "tpm.log").read_text(errors="replace")[-400:])
 
+    def prefer_disk(self):
+        """Once an installer has filled the empty disk, restart from it, not the stick."""
+        if self.cfg["usb_first"] and not self.looks_empty():
+            qmp(self.qmp_sock, *(("qom-set", {"path": f"/machine/peripheral/{device}",
+                                              "property": "bootindex", "value": order})
+                                 for device, order in (("stick", 9), ("hd", 0))))
+            self.cfg["usb_first"] = False
+            self.save()
+
     def wants_key_press(self):
         """Windows discs wait for “press any key to boot from CD”; we press it."""
-        return (self.windows and bool(self.cfg["cdrom"])
+        return ((self.windows or self.cfg["os"] == "libernt") and bool(self.cfg["cdrom"]) and not self.cfg["usb_on"]
                 and (self.looks_empty() or getattr(self, "_disc_once", False)))
 
     def press_space(self):
@@ -670,8 +747,9 @@ class Machine:
         keep = self.dir / "snapshots" / folder
         keep.mkdir(parents=True)
         try:
-            if (self.dir / "firmware.fd").exists():
-                shutil.copy2(self.dir / "firmware.fd", keep)
+            for extra in FIRMWARE:
+                if (self.dir / extra).exists():
+                    shutil.copy2(self.dir / extra, keep)
             if (self.dir / "tpm").exists():
                 shutil.copytree(self.dir / "tpm", keep / "tpm")
             run_tool(["qemu-img", "snapshot", "-c", tag, str(self.disk)])
@@ -686,8 +764,9 @@ class Machine:
         self._need_off()
         keep = self.snapshot_folder(tag)
         run_tool(["qemu-img", "snapshot", "-a", tag, str(self.disk)])
-        if (keep / "firmware.fd").exists():
-            shutil.copy2(keep / "firmware.fd", self.dir / "firmware.fd")
+        for name in FIRMWARE:
+            if (keep / name).exists():
+                shutil.copy2(keep / name, self.dir / name)
         if (keep / "tpm").exists():
             shutil.rmtree(self.dir / "tpm", ignore_errors=True)
             shutil.copytree(keep / "tpm", self.dir / "tpm")
@@ -706,7 +785,7 @@ class Machine:
         try:
             disk = folder / "disk.qcow2"
             copy_file(self.disk, disk, progress, cancelled)
-            for extra in ("firmware.fd",):
+            for extra in FIRMWARE:
                 if (self.dir / extra).exists():
                     shutil.copy2(self.dir / extra, folder / extra)
             for extra in ("tpm", "snapshots"):
@@ -727,7 +806,7 @@ class Machine:
         part = target.with_name(target.name + ".part")
         cfg = dict(self.cfg, disk="disk.qcow2", graphics_on=False)
         files = [(self.disk, "disk.qcow2")]
-        for extra in ("firmware.fd", "tpm", "snapshots"):
+        for extra in (*FIRMWARE, "tpm", "snapshots"):
             here = self.dir / extra
             if here.is_dir():
                 files += [(f, str(f.relative_to(self.dir))) for f in sorted(here.rglob("*"))

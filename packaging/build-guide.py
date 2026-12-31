@@ -231,6 +231,44 @@ def build(version, out):
             "it's running.")
     picture("more.png", 2.2 * inch, "The More menu")
 
+    # ---- USB stick
+    chapter("USB sticks")
+    P("Tux VM can start a machine from a real USB stick, such as one made with Ventoy or a "
+      "single-system install stick.")
+    story.append(Paragraph("Install from a stick", h2))
+    steps("Plug in the stick, click <b>New machine</b> and choose <b>A USB stick</b>.",
+          "Choose the stick, and set <b>System</b> to what you're installing.",
+          "Click <b>Create and start</b>. Your PC may ask for your password.",
+          "Install as you would on a real PC. When the installer restarts the machine, it "
+          "carries on from the machine's own disk.")
+    picture("new-usb.png", 4.0 * inch, "A new machine from a USB stick")
+    story.append(Paragraph("Try a stick in a machine you already have", h2))
+    steps("Shut the machine down and plug in the stick.",
+          "Choose <b>More → Start from USB stick</b>.",
+          "Choose the stick and click <b>Start from this stick</b>.")
+    picture("usb.png", 4.3 * inch, "Choosing a USB stick")
+    story.append(Paragraph("What's protected", h2))
+    bullets("<b>The machine's disk</b> is disconnected, so an installer on the stick can't "
+            "harm the system on it. Tick <b>Let it use this machine's disk</b> to connect it. "
+            "Tux VM then offers to take a snapshot first.",
+            "<b>The stick</b> can't be changed. Tick <b>Let the machine change what's on the "
+            "stick</b> only if its system needs to save files to it.",
+            "<b>Your PC's drives</b> never appear. Only USB drives are listed, and never one "
+            "your PC is running from.")
+    story.append(Paragraph("Good to know", h2))
+    bullets("Your PC lets go of the stick while the machine uses it. Don't unplug it until the "
+            "machine is off. To use it on your PC again, open it in your file manager, or "
+            "unplug it and plug it back in.",
+            "It's for one start only. To go back to the machine's own disk, shut down and "
+            "click <b>Start</b>.",
+            "Windows can't be installed in a Linux machine, because its setup can't see that "
+            "kind of disk. Make a new machine with <b>System</b> set to Windows.",
+            "<b>Secure Boot:</b> Windows 11 machines made from an ISO have it on, and refuse "
+            "many sticks. Turn it off on the <b>System</b> tab of <b>Settings</b>. Machines "
+            "made from a stick start with it off.")
+    P("A stick that works here can still behave differently on a real PC, so try it there too "
+      "before relying on it.", small)
+
     # ---- guest tools
     chapter("Guest tools: copy, paste and more")
     P("Guest tools are a small helper installed inside each machine. They let you copy and "
@@ -279,7 +317,9 @@ def build(version, out):
     story.append(Paragraph("System", h2))
     P("Memory, processor cores and disk size. Give a machine no more than about half your "
       "PC's memory if you'll run two at once. A disk can grow but not shrink; afterwards, "
-      "extend the partition inside the machine to use the new space.")
+      "extend the partition inside the machine to use the new space. Windows 11 machines also "
+      "have a <b>Secure Boot</b> switch here. If Windows in the machine uses BitLocker, have "
+      "its recovery key ready before changing it.")
     picture("set-system.png", 4.3 * inch)
     story.append(Paragraph("Display", h2))
     bullets("<b>Video memory</b> (Windows and older systems) decides the largest screen size "

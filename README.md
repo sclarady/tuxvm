@@ -8,11 +8,11 @@ Run Windows and Linux in a window on your Linux PC. Pick an install disc, click 
 
 ## Install
 
-1. Download [tuxvm_0.7.2_amd64.deb](docs/downloads/tuxvm_0.7.2_amd64.deb).
+1. Download [tuxvm_0.8.1_amd64.deb](docs/downloads/tuxvm_0.8.1_amd64.deb).
 2. Double-click it and choose Install, or run this in the folder that holds it:
 
    ```sh
-   sudo apt install ./tuxvm_0.7.2_amd64.deb
+   sudo apt install ./tuxvm_0.8.1_amd64.deb
    ```
 
 It needs a 64-bit Intel or AMD PC with Ubuntu or Kubuntu 24.04 or newer, or Linux Mint 22 or newer. Virtualization must be turned on in the BIOS/UEFI settings.
@@ -30,6 +30,8 @@ The [User Guide (PDF)](docs/Tux-VM-User-Guide.pdf) explains everything step by s
 - Closing a machine's window doesn't turn it off. Use **Shut down**.
 - Logging out of your PC turns running machines off, so shut them down first.
 - The folder `Tux VM Shared` in your home folder appears in new machines as **QEMU filesharing**.
+- **New machine → A USB stick** installs from a real USB stick. **More → Start from USB stick** tries one in a machine you already have, for that one start. The machine's own disk is disconnected and the stick is protected from changes, unless you allow them.
+- Windows 11 machines have a Secure Boot switch on the **System** tab of Settings. Turn it off to start sticks such as Ventoy.
 - Don't run VirtualBox machines at the same time as Tux VM machines.
 - For a smoother Linux machine, open the **Display** tab of its Settings and tick **3D acceleration**. It is meant for AMD and Intel graphics, and has been tested with an AMD Radeon RX 580. It isn't available with NVIDIA's own driver.
 - Windows machines can't use your graphics card yet, so it isn't suited to 3D games.
@@ -46,7 +48,7 @@ Run `packaging/build-deb.sh` to make the .deb in `dist/` (needs `xorriso` and `p
 
 ### Releasing a new version
 
-Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.7.2` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
+Change the number in `tuxvm/__init__.py`, `docs/index.html` and this file, and put the new .deb in `docs/downloads/`. Then publish a GitHub release with a tag like `0.8.1` and the .deb attached. Everyone is told once the release is out. The tests check that the numbers match.
 
 ## Contact
 

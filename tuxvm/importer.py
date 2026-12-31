@@ -42,6 +42,8 @@ def attr(element, name):
 
 def guess_os(*texts):
     text = " ".join(t for t in texts if t).lower()
+    if "libernt" in text:
+        return "libernt"
     if re.search(r"win(dows)?[ _-]?11", text):
         return "win11"
     if re.search(r"win(dows)?[ _-]?(10|9|8|81|2016|2019|2022)", text):
