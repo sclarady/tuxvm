@@ -60,7 +60,7 @@ class ImportTest(unittest.TestCase):
         vm = importer.run_import(found, found["name"], "linux", 1024, 1)
         self.assertTrue(vm.cfg["bios"])
         self.assertFalse(vm.uefi)
-        self.assertIn("ide-hd,drive=disk0", " ".join(vm.command()))   # SATA, as before
+        self.assertIn("ide-hd,id=hd,drive=disk0", " ".join(vm.command()))   # SATA, as before
         self.assertNotIn("pflash", " ".join(vm.command()))
         self.assertEqual((self.root / "disk.vdi").read_bytes(), before)
         again = importer.run_import(importer.inspect(self.vbox()), "Linux Mint 2", "linux",

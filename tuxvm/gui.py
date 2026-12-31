@@ -15,10 +15,11 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter,
+    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton,
+    QRadioButton, QSizePolicy, QSlider, QSpinBox, QSplitter,
     QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, core, importer, update_now, updates
+from . import __version__, core, importer, update_now, updates, usb
 
 GUIDE = Path("/usr/share/tuxvm/Tux-VM-User-Guide.pdf")
 GUIDE_ONLINE = "https://sclarady.github.io/tuxvm/Tux-VM-User-Guide.pdf"
@@ -204,6 +205,174 @@ class HardwareForm:
         return self.memory.value() * 512
 
 
+# ---------------------------------------------------------------- USB sticks
+
+class UsbPicker(QWidget):
+    """A list of the USB drives plugged in, kept up to date."""
+    changed = pyqtSignal()                              # a different drive, or none
+
+    def __init__(self, height=130):
+        super().__init__()
+        self.found, self.looking = None, False
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.stack = QStackedWidget()                   # the list, or a message
+        self.stack.setFixedHeight(height)
+        box.addWidget(self.stack)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(32, 32))
+        self.list.currentRowChanged.connect(lambda *_: self.changed.emit())
+        self.stack.addWidget(self.list)
+        self.empty = QLabel("Looking for USB drives…")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.stack.addWidget(self.empty)
+        self.stack.setCurrentWidget(self.empty)
+        self.timer = QTimer(self)                       # notices sticks plugged in later
+        self.timer.timeout.connect(self.look)
+
+    def showEvent(self, event):
+        self.timer.start(1500)
+        self.look()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def look(self):
+        if not self.looking:
+            self.looking = True
+            background(usb.drives, self.show_drives, self.failed)
+
+    def failed(self, e):
+        self.show_drives([])
+        self.empty.setText(f"Couldn't look for USB drives.\n{e}")
+
+    def show_drives(self, found):
+        self.looking = False
+        if found == self.found:
+            return
+        old = self.drive()
+        self.found = found
+        self.list.clear()
+        for d in found:
+            names = ", ".join(Path(place).name for _, place in d.mounts)
+            self.list.addItem(QListWidgetItem(
+                QIcon.fromTheme("drive-removable-media-usb"),
+                f"{d.label}\n{d.size_text}" + (f"  ·  {names}" if names else "")
+                + f"  ·  {d.path}"))
+        # Never choose for the user when there is more than one.
+        if old in found:
+            self.list.setCurrentRow(found.index(old))
+        elif len(found) == 1:
+            self.list.setCurrentRow(0)
+        else:
+            self.list.setCurrentRow(-1)
+        self.stack.setCurrentWidget(self.list if found else self.empty)
+        self.empty.setText("No USB drives found. Plug one in and it will appear here.")
+        self.changed.emit()
+
+    def drive(self):
+        row = self.list.currentRow()
+        return self.found[row] if self.found and 0 <= row < len(self.found) else None
+
+
+class UsbDialog(QDialog):
+    """Choose a USB drive to start an existing machine from."""
+
+    def __init__(self, parent, vm):
+        super().__init__(parent)
+        self.vm = vm
+        self.empty_disk = vm.looks_empty()
+        self.snapshot = ""                              # name of one to take first
+        self.setWindowTitle(f"Start {vm.name} from a USB stick")
+        self.setMinimumWidth(540)
+        outer = QVBoxLayout(self)
+        outer.addWidget(QLabel("Plug in the USB stick, then choose it here."))
+        self.picker = UsbPicker()
+        self.picker.changed.connect(self.other_drive)
+        self.picker.list.itemDoubleClicked.connect(
+            lambda *_: self.go.isEnabled() and self.choose())
+        outer.addWidget(self.picker)
+        self.disk = QCheckBox("Let it use this machine's disk")
+        self.disk.setChecked(self.empty_disk)
+        self.disk.toggled.connect(self.refresh)
+        outer.addWidget(self.disk)
+        self.disk_note = hint("")
+        outer.addWidget(self.disk_note)
+        self.write = QCheckBox("Let the machine change what's on the stick")
+        self.write.toggled.connect(self.refresh)
+        outer.addWidget(self.write)
+        self.write_note = hint("")
+        outer.addWidget(self.write_note)
+        notes = ("This is for one start only. Your PC can't use the stick until the machine is "
+                 "off. You may be asked for your password.")
+        if vm.secure_boot:
+            notes += ("\n\nSecure Boot is on in this machine, so many sticks, such as Ventoy, "
+                      "may not start. You can turn it off on the System tab of Settings.")
+        note = QLabel(notes)
+        note.setWordWrap(True)
+        outer.addSpacing(6)
+        outer.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.go = buttons.addButton("Start from this stick",
+                                    QDialogButtonBox.ButtonRole.AcceptRole)
+        self.go.setDefault(True)
+        buttons.accepted.connect(self.choose)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+        self.refresh()
+
+    def drive(self):
+        return self.picker.drive()
+
+    def other_drive(self):
+        self.write.setChecked(False)                    # permission is for one stick only
+        self.refresh()
+
+    def refresh(self):
+        drive = self.drive()
+        self.write.setEnabled(not (drive and drive.locked))
+        self.go.setEnabled(bool(drive))
+        if not self.disk.isChecked():
+            text = ("This machine's disk is disconnected, so nothing you do can change the "
+                    "system on it.")
+        elif self.empty_disk:
+            text = "This machine's disk is empty, so there's nothing on it to lose."
+        else:
+            text = ("⚠ An installer on the stick could erase the system on this machine. To "
+                    "install something new, make a new machine instead.")
+        if self.disk.isChecked() and self.vm.fast_disk:
+            text += (" Windows can't be installed here, because its setup can't see a Linux "
+                     "machine's disk.")
+        self.disk_note.setText(text)
+        self.write_note.setText(
+            "⚠ The machine will be able to change or erase this stick."
+            if self.write.isChecked() else
+            "The stick is protected. Tick this only if its system needs to save files to it.")
+
+    def choose(self):
+        """Offer a snapshot before anything can touch a system that's already there."""
+        if self.disk.isChecked() and not self.empty_disk:
+            box = QMessageBox(QMessageBox.Icon.Warning, "Take a snapshot first?",
+                              f"Take a snapshot of {self.vm.name} before starting?", parent=self)
+            box.setInformativeText("If something on the stick changes this machine's disk, you "
+                                   "can go back to the snapshot.")
+            take = box.addButton("Take snapshot and start", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Start without one", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(take)
+            box.exec()
+            if box.clickedButton() in (cancel, None):
+                return
+            if box.clickedButton() is take:
+                self.snapshot = "Before starting from USB"
+        self.accept()
+
+    def choice(self):
+        return self.drive(), self.write.isChecked(), self.disk.isChecked()
+
+
 # ---------------------------------------------------------------- new machine
 
 class NewMachineDialog(QDialog):
@@ -213,11 +382,28 @@ class NewMachineDialog(QDialog):
         self.setMinimumWidth(560)
         self.machine = None
         self.typed_name = False
+        self.stick = None                               # the drive to start from, if any
         outer = QVBoxLayout(self)
 
-        outer.addWidget(QLabel("<b>1. Choose the install disc</b>"))
-        outer.addWidget(hint("This is the ISO file you download for Windows or Linux."))
+        outer.addWidget(QLabel("<b>1. Choose what to install from</b>"))
         row = QHBoxLayout()
+        self.from_iso = QRadioButton("An ISO file")
+        self.from_iso.setChecked(True)
+        self.from_usb = QRadioButton("A USB stick")
+        self.from_usb.toggled.connect(self.source_changed)
+        row.addWidget(self.from_iso)
+        row.addWidget(self.from_usb)
+        row.addStretch()
+        outer.addLayout(row)
+        self.source_hint = hint("")
+        outer.addWidget(self.source_hint)
+        self.picker = UsbPicker(84)
+        self.picker.changed.connect(self.source_changed)
+        self.picker.hide()
+        outer.addWidget(self.picker)
+        self.iso_row = QWidget()
+        row = QHBoxLayout(self.iso_row)
+        row.setContentsMargins(0, 0, 0, 0)
         self.iso = QLineEdit()
         self.iso.setReadOnly(True)
         self.iso.setPlaceholderText("No disc chosen")
@@ -231,7 +417,7 @@ class NewMachineDialog(QDialog):
         row.addWidget(self.iso, 1)
         row.addWidget(browse)
         row.addWidget(get)
-        outer.addLayout(row)
+        outer.addWidget(self.iso_row)
         self.warning = QLabel()
         self.warning.setWordWrap(True)
         self.warning.hide()
@@ -284,6 +470,29 @@ class NewMachineDialog(QDialog):
         self.os.currentIndexChanged.connect(self.system_changed)
         self.disk.valueChanged.connect(self.show_space)
         self.system_changed()
+        self.source_changed()
+
+    def source_changed(self):
+        usb_stick = self.from_usb.isChecked()
+        self.iso_row.setVisible(not usb_stick)
+        self.picker.setVisible(usb_stick)
+        self.warning.setVisible(not usb_stick and self.warning.text() not in ("", "⚠ "))
+        text = "This is the ISO file you download for Windows or Linux."
+        if usb_stick:
+            text = ("The machine starts from the stick as soon as you create it. The stick is "
+                    "protected from changes. Set <b>System</b> below to what you're "
+                    "installing.")
+            if self.os.currentData() == "win11":
+                text += (" Secure Boot starts turned off so that sticks such as Ventoy can "
+                         "start. You can turn it on later in Settings.")
+        self.source_hint.setText(text)
+        self.create_button.setText("Create and start" if usb_stick else "Create")
+        self.create_button.setEnabled(bool(self.picker.drive() if usb_stick
+                                           else self.iso.text()))
+        if usb_stick and not self.typed_name:
+            self.name.setText(core.free_name(core.OS_TYPES[self.os.currentData()].split(" /")[0]))
+        elif not usb_stick and not self.typed_name and not self.iso.text():
+            self.name.clear()
 
     def browse(self):
         path = pick_iso(self)
@@ -308,7 +517,7 @@ class NewMachineDialog(QDialog):
             while name.lower() in taken:
                 name, n = f"{base} ({n})", n + 1
             self.name.setText(name)
-        self.create_button.setEnabled(True)
+        self.source_changed()
 
     def system_changed(self):
         memory, cpus, disk = core.recommended(self.os.currentData())
@@ -316,6 +525,8 @@ class NewMachineDialog(QDialog):
         self.disk.setMinimum(64 if self.os.currentData() == "win11" else 8)
         self.disk.setValue(disk)
         self.show_space()
+        if self.from_usb.isChecked():
+            self.source_changed()
 
     def change_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Where should the disk be kept?",
@@ -333,11 +544,18 @@ class NewMachineDialog(QDialog):
         self.space.setText(text)
 
     def create(self):
+        usb_stick = self.from_usb.isChecked()
+        self.stick = self.picker.drive() if usb_stick else None
+        if usb_stick and not self.stick:
+            return
         try:
             self.machine = core.Machine.create(
                 self.name.text(), self.os.currentData(), self.hardware.memory_mb(),
-                self.hardware.cpus.value(), self.disk.value(), self.iso.text(), self.folder,
-                core.default_share())
+                self.hardware.cpus.value(), self.disk.value(),
+                "" if usb_stick else self.iso.text(), self.folder, core.default_share())
+            if usb_stick:
+                self.machine.cfg["secure_boot"] = False
+                self.machine.save()
         except core.VMError as e:
             QMessageBox.warning(self, "Tux VM", str(e))
             return
@@ -400,6 +618,16 @@ class SettingsDialog(QDialog):
         form.addRow("Largest disk size", self.disk)
         form.addRow("", hint("A disk can grow but not shrink. Afterwards, extend the "
                              "partition inside the machine to use the new space."))
+
+        self.secure = None
+        if vm.cfg["os"] == "win11" and vm.uefi:
+            self.secure = QCheckBox("Only start systems signed for Secure Boot")
+            self.secure.setChecked(vm.cfg["secure_boot"])
+            form.addRow("Secure Boot", self.secure)
+            form.addRow("", hint("Turn this off to start from USB sticks such as Ventoy. "
+                                 "Windows 11 runs either way, but some games need it on. If "
+                                 "Windows in this machine uses BitLocker, have its recovery "
+                                 "key ready before changing this."))
 
         # Display
         form = tab("Display")
@@ -482,6 +710,8 @@ class SettingsDialog(QDialog):
             self.vm.cfg["shared_folder"] = self.shared.text().strip()
             if core.linux_guest(self.vm.cfg):
                 self.vm.cfg["graphics_card"] = self.graphics.isChecked()
+            if self.secure is not None:
+                self.vm.cfg["secure_boot"] = self.secure.isChecked()
             if self.video is not None:
                 self.vm.cfg["video_mb"] = self.video.currentData()
             self.vm.save()
@@ -907,6 +1137,7 @@ class MainWindow(QMainWindow):
         self.act_restart = menu.addAction("Restart", self.restart)
         self.act_force = menu.addAction("Force off", self.force_off)
         menu.addSeparator()
+        self.act_usb = menu.addAction("Start from USB stick…", self.start_from_usb)
         menu.addAction("Insert a disc…", self.insert_disc)
         self.act_eject = menu.addAction("Remove the disc", lambda: self.change_disc(""))
         self.act_tools = menu.addAction("Install guest tools…", self.guest_tools)
@@ -961,6 +1192,11 @@ class MainWindow(QMainWindow):
             for m in machines:
                 states[m.id] = m.state()
                 tools[m.id] = states[m.id] != "off" and m.tools_connected()
+                if states[m.id] != "off":
+                    try:
+                        m.prefer_disk()
+                    except (OSError, ValueError, core.VMError):
+                        pass                            # tried again next time
             # Taking a picture makes the machine stutter, so never do it while someone is
             # using the machine in its own window.
             if current and visible and states.get(current.id, "off") != "off":
@@ -1007,7 +1243,8 @@ class MainWindow(QMainWindow):
     def needs_tools(self, vm):
         since = self.running_since.get(vm.id)
         return (since is not None and time.monotonic() - since > TOOLS_TIP_AFTER
-                and vm.cfg["os"] != "other" and not self.tools.get(vm.id)
+                and vm.cfg["os"] not in ("other", "libernt") and not vm.cfg["usb_on"]
+                and not self.tools.get(vm.id)
                 and not vm.cfg["tools_seen"] and not vm.cfg["hide_tools_tip"]
                 and not vm.looks_empty())
 
@@ -1038,6 +1275,7 @@ class MainWindow(QMainWindow):
             + (f"\nDisc: {Path(vm.cfg['cdrom']).name}" if vm.cfg["cdrom"] else "")
             + (f"\nShared folder: {Path(vm.cfg['shared_folder']).name}  (look for “QEMU "
                "filesharing” in the machine)" if vm.cfg["shared_folder"] else "")
+            + (f"\nStarted from USB: {vm.cfg['usb_on']}" if on and vm.cfg["usb_on"] else "")
             + ("\nGraphics card: in use" if on and vm.cfg["graphics_on"] else "")
             + ("\nGuest tools: connected" if on and self.tools.get(vm.id) else ""))
         self.tip.setVisible(on and self.needs_tools(vm))
@@ -1052,7 +1290,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(not busy)
         self.stop_button.setEnabled(state == "running" and not busy)
         for w in (self.settings_button, self.snap_button, self.act_delete, self.act_copy,
-                  self.act_save):
+                  self.act_save, self.act_usb):
             w.setEnabled(not on and not busy)
         tip = "Shut the machine down first" if on else ""
         self.settings_button.setToolTip(tip)
@@ -1061,7 +1299,7 @@ class MainWindow(QMainWindow):
             a.setEnabled(on)
         self.act_pause.setText("Resume" if state == "paused" else "Pause")
         self.act_eject.setEnabled(bool(vm.cfg["cdrom"]))
-        self.act_tools.setVisible(vm.cfg["os"] != "other")
+        self.act_tools.setVisible(vm.cfg["os"] not in ("other", "libernt"))
         self.act_shared.setEnabled(bool(vm.cfg["shared_folder"]))
         if not on:
             first = vm.looks_empty() and vm.cfg["cdrom"]
@@ -1102,7 +1340,16 @@ class MainWindow(QMainWindow):
         else:
             self.start(vm)
 
-    def start(self, vm):
+    def start_from_usb(self):
+        vm = self.current()
+        if core.host_problem():
+            self.explain_host(core.host_problem())
+            return
+        dialog = UsbDialog(self, vm)
+        if dialog.exec() and dialog.drive():
+            self.start(vm, dialog.choice(), dialog.snapshot)
+
+    def start(self, vm, usb_drive=None, snapshot=""):
         problem = core.host_problem()
         if problem:
             self.explain_host(problem)
@@ -1124,7 +1371,12 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Graphics card not used", (
                     f"{vm.name} started, but without the graphics card.\n\n"
                     f"{vm.graphics_problem}"))
-        self.run_busy(vm, "Starting…", vm.start, started)
+        
+        def work():
+            if snapshot:
+                vm.take_snapshot(snapshot)
+            vm.start(usb_drive)
+        self.run_busy(vm, "Starting…", work, started)
 
     def press_keys(self, vm, left):
         """Answer the Windows disc's “press any key” prompt for the user."""
@@ -1296,6 +1548,8 @@ class MainWindow(QMainWindow):
         dialog = NewMachineDialog(self)
         if dialog.exec() and dialog.machine:
             self.reload(dialog.machine.id)
+            if dialog.stick:
+                self.start(self.machines[dialog.machine.id], (dialog.stick, False, True))
 
     def open_settings(self):
         vm = self.current()
